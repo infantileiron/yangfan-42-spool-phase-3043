@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends
 from src.business.profile import PROFILE
 from src.controllers import workspace
 from src.routes.dependencies import analyst, current_account, reviewer
-from src.schemas.requests import Import, ReviewRequest, RunRequest
+from src.schemas.requests import CorrectionRequest, Import, ReviewRequest, RunRequest
 from src.services import audit, datasets, exports, reviews, runs
 
 router = APIRouter(dependencies=[Depends(current_account)])
@@ -21,8 +21,17 @@ def list_datasets():
 
 @router.post("/datasets")
 def import_dataset(body: Import, account=Depends(analyst)):
-    return datasets.ingest(body.name, body.csv, account.email)
+    return datasets.ingest(body.name, body.csv, account.email, lineage=datasets.resolve_lineage(body))
 
+
+@router.post("/datasets/{dataset_id}/correct")
+def correct_dataset(dataset_id: str, body: CorrectionRequest, account=Depends(analyst)):
+    return datasets.correct(dataset_id, body, account.email)
+
+
+# 同一更正动作的语义别名，便于不同调用方按“登记替换版本”的口径接入。
+router.add_api_route("/datasets/{dataset_id}/corrections", correct_dataset, methods=["POST"])
+router.add_api_route("/datasets/{dataset_id}/revise", correct_dataset, methods=["POST"])
 
 router.add_api_route("/datasets/{dataset_id}", workspace.dataset_details, methods=["GET"])
 router.add_api_route("/datasets/{dataset_id}/csv", workspace.dataset_csv, methods=["GET"])

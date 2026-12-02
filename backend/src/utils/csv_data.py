@@ -4,12 +4,39 @@ import io
 import json
 import math
 
+BOM = "﻿"  # U+FEFF 零宽不换行空格
+
+# 任务口径中的“试车号”在不同来源表里可能使用的列名；存在时作为权威同一性。
+TRIAL_NO_ALIASES = {
+    "trial_id", "trial_no", "trial_number", "trial_code", "trial_seq",
+    "run_id", "run_no", "run_number", "run_code",
+    "test_run_id", "test_run_no", "test_run_number",
+    "试车号", "试车编号", "试车序号", "试验号", "试验编号",
+}
+
+
+def _trial_alias(fieldnames):
+    normalized_aliases = {
+        alias.lower().replace("_", "").replace(" ", "") for alias in TRIAL_NO_ALIASES
+    }
+    for name in fieldnames or []:
+        normalized = (name or "").strip().lower().replace(" ", "").replace("_", "")
+        if normalized in normalized_aliases:
+            return name
+    return None
+
 
 def parse_csv(contents, columns):
     keys = [field["key"] for field in columns]
     try:
-        reader = csv.DictReader(io.StringIO(contents.lstrip("\ufeff"), newline=""), strict=True)
-        if reader.fieldnames != keys:
+        reader = csv.DictReader(io.StringIO(contents.lstrip(BOM), newline=""), strict=True)
+        fieldnames = reader.fieldnames or []
+        if fieldnames == keys:
+            trial_column = None
+        elif all(key in fieldnames for key in keys):
+            # 兼容带来源试车号列的更正表：五个标准字段齐全，额外列只用于同一性判定。
+            trial_column = _trial_alias(fieldnames)
+        else:
             raise ValueError(f"CSV 表头应按此顺序填写：{', '.join(keys)}")
         rows = []
         seen = set()
@@ -19,6 +46,10 @@ def parse_csv(contents, columns):
             if None in record or None in record.values():
                 raise ValueError(f"第 {line} 行列数与表头不符。")
             converted = {field["key"]: coerce(record[field["key"]].strip(), field, line) for field in columns}
+            if trial_column is not None and record.get(trial_column) is not None:
+                trial_no = record[trial_column].strip()
+                if trial_no:
+                    converted["_trial_no"] = trial_no[:120]
             sample = converted["sample_id"]
             if sample in seen:
                 raise ValueError(f"第 {line} 行样本编号重复：{sample}")

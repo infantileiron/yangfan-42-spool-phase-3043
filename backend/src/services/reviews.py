@@ -3,11 +3,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from src.config.settings import Session
-from src.constants.workflow import Decision, Stage
+from src.constants.workflow import Decision, ReviewStatus, Stage
 from src.models.review import Review
 from src.schemas.resources import review_view
-from src.services import runs
+from src.services import runs, sources
 from src.services.audit import record
+
+ISSUABLE_DECISION = "待签复验窗口"
 
 
 def lookup(db, run_id):
@@ -26,13 +28,34 @@ def sign(run_id, body, reviewer):
             raise HTTPException(409, "计算成功后才能签审。")
         if lookup(db, run_id) is not None:
             raise HTTPException(409, "此计算单已有交接决定。")
-        valid = {row["sample_id"] for row in run.result["rows"]}
+        rows_by_sample = {row["sample_id"]: row for row in run.result["rows"]}
+        valid = set(rows_by_sample)
         samples = list(dict.fromkeys(body.samples))
         if set(samples) - valid:
             raise HTTPException(422, "签审样本不属于这次计算。")
         if body.decision == Decision.APPROVE and not samples:
             raise HTTPException(422, "签发至少需要勾选一条结果。")
-        review = Review(run_id=run_id, decision=body.decision.value, samples=samples, note=body.note, reviewer=reviewer)
+        # 并发更正闸门：来源已有新版本时，旧证据算出的窗签不了。
+        sources.ensure_evidence_current(db, run)
+        if body.decision == Decision.APPROVE:
+            non_issuable = [
+                sample for sample in samples
+                if rows_by_sample[sample].get("decision") != ISSUABLE_DECISION
+            ]
+            if non_issuable:
+                raise HTTPException(
+                    422,
+                    "以下绕线架当前不是「待签复验窗口」，不能签发：" + "、".join(non_issuable),
+                )
+        review = Review(
+            run_id=run_id,
+            decision=body.decision.value,
+            samples=samples,
+            invalidated_samples=[],
+            status=ReviewStatus.ACTIVE.value,
+            note=body.note,
+            reviewer=reviewer,
+        )
         db.add(review)
         record(db, reviewer, f"review_{body.decision.value}", run_id)
         try:

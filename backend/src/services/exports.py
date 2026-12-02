@@ -4,7 +4,7 @@ from fastapi.responses import FileResponse, Response
 from src.business.profile import PROFILE
 from src.config.settings import ARTIFACTS, Session
 from src.constants.workflow import Decision
-from src.services import reviews, runs
+from src.services import reviews, runs, sources
 from src.utils.csv_data import render_csv
 
 
@@ -29,10 +29,13 @@ def signed_download(run_id):
         review = reviews.lookup(db, run_id)
         if review is None or review.decision != Decision.APPROVE.value:
             raise HTTPException(409, "复核员签发后才能下载交接单。")
-        selected = set(review.samples)
+        selected = sources.effective_samples(review)
+        if not selected:
+            raise HTTPException(409, "签发结果已因试车来源更新全部失效，请基于最新数据重新计算并签发。")
+        selected_set = set(selected)
         rows = [
             {**row, "reviewer": review.reviewer, "review_note": review.note}
-            for row in run.result["rows"] if row["sample_id"] in selected
+            for row in run.result["rows"] if row["sample_id"] in selected_set
         ]
         contents = render_csv(rows, result_keys() + ["reviewer", "review_note"], protect=True)
         return Response(

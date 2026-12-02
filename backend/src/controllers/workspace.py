@@ -3,7 +3,7 @@ from fastapi import Response
 from src.business.profile import PROFILE
 from src.config.settings import Session
 from src.schemas.resources import dataset_view, review_view, run_view
-from src.services import datasets, reviews, runs
+from src.services import datasets, reviews, runs, sources
 from src.utils.csv_data import render_csv
 
 
@@ -23,7 +23,9 @@ def dataset_csv(dataset_id):
 
 def run_details(run_id):
     with Session() as db:
-        result = run_view(runs.require(db, run_id), include_result=True)
+        run = runs.require(db, run_id)
+        result = run_view(run, include_result=True)
         review = reviews.lookup(db, run_id)
         result["review"] = review_view(review) if review else None
+        result["evidence_current"] = sources.is_current(db, run)
         return result

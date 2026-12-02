@@ -17,3 +17,9 @@ class Stage(str, Enum):
 class Decision(str, Enum):
     APPROVE = "approve"
     HOLD = "hold"
+
+
+class ReviewStatus(str, Enum):
+    ACTIVE = "active"
+    PARTIALLY_INVALIDATED = "partially_invalidated"
+    INVALIDATED = "invalidated"

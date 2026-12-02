@@ -16,11 +16,24 @@
 
 | 模块 | 接口 |
 |---|---|
-| 落纱相位记录 | `GET /api/datasets` 查询，`POST /api/datasets` 按内容哈希登记 CSV |
-| 相位窗验算 | `POST /api/runs` 提交异步计算，`GET /api/runs/{id}` 读取状态、结果和指标 |
+| 落纱相位记录 | `GET /api/datasets` 查询，`POST /api/datasets` 按内容哈希登记 CSV（可带 `source_key` / `replaces_dataset_id` 谱系字段） |
+| 来源更正 | `POST /api/datasets/{dataset_id}/correct`（别名 `/corrections`、`/revise`）以旧版本为谱系登记更正 CSV |
+| 相位窗验算 | `POST /api/runs` 提交异步计算，`GET /api/runs/{id}` 读取状态、结果和指标（含 `evidence_current`） |
 | 绕线架复验检查 | `GET /api/domain/spool-recheck/{run_id}` 提供下游结构化数据，`GET /api/runs/{id}/csv` 导出明细 |
-| 相位复验单 | `POST /api/runs/{id}/review` 复核签发，`GET /api/runs/{id}/handoff.csv` 导出已签发项目 |
-| 审计 | `GET /api/audit` 读取导入、计算、签发、退回记录 |
+| 相位复验单 | `POST /api/runs/{id}/review` 复核签发，`GET /api/runs/{id}/handoff.csv` 导出已签发且仍有效的项目 |
+| 审计 | `GET /api/audit` 读取导入、计算、签发、退回、来源更正与签发失效记录 |
+
+## 试车来源治理规则
+
+同一次试车只能为拟合（参考）或验收（复验）一边提供证据。系统在每次计算前对全部记录做完整性筛查（`src/business/integrity.py`），筛查结果写入运行结果 `cards[].integrity`：
+
+1. **换号复制照样识别**：试车同一性按「绕线架 + 归一化相位内容」判定，不依赖可改写的 `sample_id` / 批号；若 CSV 自带 `trial_id`、`trial_no`、`run_no`、`试车号` 等试车号列（五个标准字段齐全时额外列自动识别），则以试车号为权威同一性。同一试车记录跨参考、复验两边出现即判为争用。
+2. **缺号整批搁置**：批号内测次编号末尾序号断号（如 `…-01、…-02、…-04` 缺 03）或批内序号重复，该批整体标记搁置，不参与拟合与命中率评估；诊断列出缺失序号。
+3. **争用只做整批取舍**：卷入跨边争用或缺号的批号整批搁置，取舍只依据来源同一性，不看相位数值、窗口位置或命中率。搁置后某绕线架剩余独立批不足（参考至少 2 批 48 条、复验至少 2 批 24 条）时，该架结果决策为 `待补测`，其余绕线架照常计算与签发；无完整性问题但原始数据本身不足时，任务仍按原口径 `failed` 并给出诊断。
+4. **来源更新立即失效**：同一逻辑来源（同名 `source_key`，或显式谱系/更正接口）登记新版本后，系统逐架比对新旧版本记录指纹，把受影响绕线架已签发的样本从复核单中撤销（`Review.invalidated_samples`，状态 `partially_invalidated` / `invalidated`），并写审计；同单未受影响的绕线架保持 `released`，交接 CSV 只导出仍有效项目，全部失效时交接接口返回 409。
+5. **并发旧证据签不了**：每个来源有 `source_heads` 指针行；签发事务对该行 `SELECT … FOR UPDATE`，与来源更正事务串行。若签发时指针已指向更新版本，返回 409「旧证据算出的相位窗不能签发」，须用最新数据重新提交计算。级联失效的复核查询使用锁定读，避免并发提交的复核单被旧快照漏掉。
+
+复核签发还要求被勾选绕线架当前决策为 `待签复验窗口`；`待补测`、`复验故障组` 等结果不能签发。`GET /api/runs/{id}` 与 `GET /api/domain/spool-recheck/{run_id}` 返回 `review.status`（`active` / `partially_invalidated` / `invalidated`）、`invalidated_samples` 与每卡 `issue_state`（`released` / `revoked` / `pending`）、`evidence_current`。
 
 ## 模型与输入
 
@@ -38,7 +51,9 @@
 
 运行参数 `window_width` 默认 42，范围 18–90。每个复验窗按固定弧长搜索，360° 与零位连续。
 
-数据不足或输入口径不成立时，任务返回 `failed` 及诊断信息。演示使用固定种子；可用数据版本 SHA-256、运行参数与依赖版本复现。
+计算前先做试车来源完整性筛查：跨参考/复验的同次试车（即使换了编号）、批号缺号与争用都会使相关批号整批搁置；剔除后独立批不足的绕线架给出 `待补测` 决策。筛查细节随运行结果 `cards[].integrity` 返回。
+
+数据不足或输入口径不成立时，任务返回 `failed` 及诊断信息（完整性筛查导致的独立批不足除外，该情形按架返回 `待补测`）。演示使用固定种子；可用数据版本 SHA-256、运行参数与依赖版本复现。
 
 ## 启动
 
